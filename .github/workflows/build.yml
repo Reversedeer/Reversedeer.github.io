@@ -2,18 +2,8 @@ name: Build Site
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - "blog/**"
-      - "docs/**"
-      - "assets/**"
-      - "scripts/**"
-      - "index.html"
-      - "about.html"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - ".github/workflows/**"
+    tags:
+      - "v*"
 
 concurrency:
   group: site-deploy
@@ -50,7 +40,7 @@ jobs:
       - name: Prepare deployment artifacts
         run: |
           mkdir -p dist
-          cp index.html about.html dist/
+          cp ./*.html dist/
           cp -r assets dist/assets
 
           mkdir -p dist/blog

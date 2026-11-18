@@ -6,8 +6,6 @@ on:
       - Build Site
     types:
       - completed
-    branches:
-      - main
 
 concurrency:
   group: site-deploy
