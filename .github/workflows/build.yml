@@ -44,9 +44,6 @@ jobs:
       - name: Build site
         run: pnpm build
 
-      - name: Preserve legacy article URLs
-        run: node scripts/legacy-redirects.js
-
       - name: Publish static snapshot to website
         run: |
           if [[ "$(git rev-parse refs/remotes/origin/main)" != "$GITHUB_SHA" ]]; then
