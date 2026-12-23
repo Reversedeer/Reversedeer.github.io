@@ -1,0 +1,35 @@
+@charset "utf-8";
+/* background-effects.css · 背景交互画布 */
+
+.bg-canvas {
+  position: fixed;
+  inset: 0;
+  /* 高于正文和页脚（层级 1），爱心拖尾才能落在页脚、文档翻页卡片等不透明表面之上；
+     仍低于顶部导航、回到顶部按钮等固定界面 */
+  z-index: 2;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.js .bg-canvas {
+  opacity: 0;
+  transition: opacity 0.6s var(--ease) 0.1s;
+}
+
+.js .is-loaded .bg-canvas {
+  opacity: 1;
+}
+
+.is-settled .bg-canvas {
+  opacity: 1 !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .js .bg-canvas {
+    opacity: 1 !important;
+    transition: none !important;
+  }
+}
