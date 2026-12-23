@@ -1,19 +1,10 @@
-/* ==========================================================================
-   build-docs.js · 把 docs/pages/*.md 生成 docs/*.html
-   用法：npm run build:docs
-   ========================================================================== */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import matter from 'gray-matter';
 import { marked } from 'marked';
+import { ROOT, href, loadTree, pagesIn, writePage } from './content.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PAGES_DIR = path.join(ROOT, 'docs', 'pages');
-const NAV_PATH = path.join(PAGES_DIR, 'nav.json');
-const TEMPLATE_PATH = path.join(ROOT, 'scripts', 'docs-template.html');
-const INDEX_TEMPLATE_PATH = path.join(ROOT, 'scripts', 'docs-index-template.html');
-const OUTPUT_DIR = path.join(ROOT, 'docs');
+const TEMPLATE_PATH = path.join(ROOT, 'templates', 'docs.html');
+const INDEX_TEMPLATE_PATH = path.join(ROOT, 'templates', 'docs-index.html');
 const SITE_URL = 'https://docs.reversedeer.com';
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -47,10 +38,6 @@ function slugify(text) {
     .replace(/[^\p{L}\p{N}\s-]/gu, '')
     .trim()
     .replace(/\s+/g, '-');
-}
-
-function pageHref(slug) {
-  return slug === 'index' ? 'index.html' : slug + '.html';
 }
 
 function splitSections(markdown) {
@@ -162,52 +149,49 @@ function renderSection(section, seenIds) {
   return { id, title: plainText(section.title), headings: prepared.headings, html: wrapper };
 }
 
-function renderNav(nav, pages, currentSlug) {
-  const currentPage = pages.get(currentSlug);
-  if (currentPage.layout === 'index') return '';
-  const groups = nav.filter((group) => String(group.project || '') === currentPage.project);
-  const heading =
-    '<p class="docs-toc__project">' + escapeHtml(currentPage.projectTitle) + '</p>\n';
-  return (
-    heading +
-    groups
-      .map((group) => {
-        const slugs = Array.isArray(group.pages) ? group.pages : [];
-        const active = slugs.includes(currentSlug);
-        const items = slugs
-          .map((slug) => {
-            const page = pages.get(slug);
-            if (!page) throw new Error('nav.json 引用了不存在的页面：' + slug);
-            const current = slug === currentSlug;
-            return (
-              '              <li><a class="docs-toc__link' +
-              (current ? ' is-current' : '') +
-              '" href="' +
-              pageHref(slug) +
-              '"' +
-              (current ? ' aria-current="page"' : '') +
-              '>' +
-              escapeHtml(page.title) +
-              '</a></li>'
-            );
-          })
-          .join('\n');
+function renderNav(project, current) {
+  function link(node, label = node.page.title) {
+    const active = node === current;
+    return '<a class="docs-toc__link' + (active ? ' is-current' : '') +
+      '" href="' + href(current.slug, node) + '"' +
+      (active ? ' aria-current="page"' : '') + '>' + escapeHtml(label) + '</a>';
+  }
 
-        return (
-          '            <details class="docs-toc__group"' +
-          (active ? ' open' : '') +
-          '>\n' +
-          '              <summary class="docs-toc__group-title">' +
-          escapeHtml(group.group || '') +
-          '</summary>\n' +
-          '              <ul class="docs-toc__list">\n' +
-          items +
-          '\n              </ul>\n' +
-          '            </details>'
-        );
-      })
-      .join('\n')
-  );
+  function item(node, parent) {
+    if (!node.children.length && !node.meta.includeParent) return link(node);
+    const entries = [];
+    if (node.meta.includeParent && parent.page) entries.push(link(parent));
+    entries.push(...items(node));
+    const open = node.meta.collapsed === false || node === current ||
+      current.slug.startsWith(node.slug + '/') || (node.meta.includeParent && parent === current);
+    return '<details class="docs-toc__group"' + (open ? ' open' : '') + '>\n' +
+      '  <summary class="docs-toc__group-title">' + escapeHtml(node.label) + '</summary>\n' +
+      '  <ul class="docs-toc__list">\n' +
+      entries.map((html) => '    <li>' + html + '</li>').join('\n') +
+      '\n  </ul>\n</details>';
+  }
+
+  function items(node) {
+    const { children } = node;
+    const entries = children.map((child) => item(child, node));
+    if (node.page && !children.some((child) => child.meta.includeParent)) {
+      entries.unshift(link(node, node === project ? node.page.title : '概览'));
+    }
+    return entries;
+  }
+
+  return '<p class="docs-toc__project">' + escapeHtml(project.label) + '</p>\n' +
+    items(project).join('\n');
+}
+
+function breadcrumb(ancestors, current) {
+  return ancestors.map((node) => {
+    const label = escapeHtml(node.label);
+    const entry = node.page
+      ? '<a class="docs-breadcrumb__link" href="' + href(current.slug, node) + '">' + label + '</a>'
+      : '<span>' + label + '</span>';
+    return '<span class="docs-breadcrumb__sep" aria-hidden="true"></span>' + entry;
+  }).join('');
 }
 
 function renderPageToc(sections) {
@@ -243,14 +227,14 @@ function renderPageToc(sections) {
   return '          <ul class="docs-page-toc__list">\n' + items + '\n          </ul>';
 }
 
-function renderPagination(previous, next) {
+function renderPagination(slug, previous, next) {
   const items = [
-    { page: previous, direction: 'previous', label: '上一页', rel: 'prev', arrow: '«' },
-    { page: next, direction: 'next', label: '下一页', rel: 'next', arrow: '»' },
+    { node: previous, direction: 'previous', label: '上一页', rel: 'prev', arrow: '«' },
+    { node: next, direction: 'next', label: '下一页', rel: 'next', arrow: '»' },
   ]
-    .filter((item) => item.page)
-    .map(({ page, direction, label, rel, arrow }) => {
-      const title = escapeHtml(page.title);
+    .filter((item) => item.node)
+    .map(({ node, direction, label, rel, arrow }) => {
+      const title = escapeHtml(node.page.title);
       const glyph = '<span class="docs-pagination__arrow" aria-hidden="true">' + arrow + '</span>';
       const text = '<span class="docs-pagination__text">' + title + '</span>';
       return (
@@ -258,7 +242,7 @@ function renderPagination(previous, next) {
         direction +
         '"' +
         ' href="' +
-        pageHref(page.slug) +
+        href(slug, node) +
         '" rel="' +
         rel +
         '"' +
@@ -289,18 +273,13 @@ function fillTemplate(template, values) {
   return html;
 }
 
-function renderProjectList(pages, order) {
-  const projects = new Map();
-  for (const slug of order) {
-    const page = pages.get(slug);
-    if (!page.project || projects.has(page.project)) continue;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(page.date)) {
-      throw new Error(slug + '.md：项目首页需要 YYYY-MM-DD 格式的 date');
-    }
-    projects.set(page.project, page);
-  }
+function renderProjectList(projects) {
   const years = new Map();
-  for (const page of [...projects.values()].sort((a, b) => b.date.localeCompare(a.date))) {
+  for (const node of [...projects].sort((a, b) => b.page.date.localeCompare(a.page.date))) {
+    const page = { ...node.page, url: href('', node) };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(page.date)) {
+      throw new Error(node.slug + '：项目首页需要 YYYY-MM-DD 格式的 date');
+    }
     const year = page.date.slice(0, 4);
     if (!years.has(year)) years.set(year, []);
     years.get(year).push(page);
@@ -314,7 +293,7 @@ function renderProjectList(pages, order) {
             (index % 3) +
             '">\n' +
             '                <a class="post-row__link" href="' +
-            pageHref(page.slug) +
+            page.url +
             '">\n' +
             '                  <time class="post-row__date" datetime="' +
             page.date +
@@ -350,49 +329,6 @@ function renderProjectList(pages, order) {
     .join('\n\n');
 }
 
-async function loadPages(nav) {
-  const pages = new Map();
-  const order = [];
-
-  for (const group of nav) {
-    const slugs = Array.isArray(group.pages) ? group.pages : [];
-    for (const slug of slugs) {
-      if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
-        throw new Error('页面 slug 只能用小写字母、数字和连字符：' + slug);
-      }
-      if (pages.has(slug)) throw new Error('nav.json 页面重复：' + slug);
-
-      const file = path.join(PAGES_DIR, slug + '.md');
-      let raw;
-      try {
-        raw = await fs.readFile(file, 'utf8');
-      } catch (error) {
-        throw new Error('缺少页面文件：docs/pages/' + slug + '.md');
-      }
-
-      const { data, content } = matter(raw);
-      pages.set(slug, {
-        slug,
-        project: String(group.project || ''),
-        projectTitle: String(group.projectTitle || ''),
-        layout: data.layout === 'index' ? 'index' : 'document',
-        group: String(group.group || ''),
-        title: String(data.title || slug),
-        description: String(data.description || ''),
-        lede: String(data.lede || data.description || ''),
-        date:
-          data.date instanceof Date
-            ? data.date.toISOString().slice(0, 10)
-            : String(data.date || ''),
-        content,
-      });
-      order.push(slug);
-    }
-  }
-
-  return { pages, order };
-}
-
 function renderPage(page) {
   const { sections, preamble } = splitSections(page.content);
   const seenIds = new Set();
@@ -405,58 +341,47 @@ function renderPage(page) {
   return { rendered, contentHtml };
 }
 
-async function main() {
+export async function buildDocs(output, source = path.join(ROOT, 'content', 'docs')) {
+  const files = [];
   const [template, indexTemplate] = await Promise.all([
     fs.readFile(TEMPLATE_PATH, 'utf8'),
     fs.readFile(INDEX_TEMPLATE_PATH, 'utf8'),
   ]);
-  const nav = JSON.parse(await fs.readFile(NAV_PATH, 'utf8'));
-  if (!Array.isArray(nav) || !nav.length) {
-    throw new Error('docs/pages/nav.json 必须是非空数组');
+  const tree = await loadTree(source);
+  if (!tree.page) throw new Error('content/docs 缺少文档中心首页');
+  const projects = tree.children;
+  for (const project of projects) {
+    if (!project.page) throw new Error(project.slug + '：缺少项目首页');
+  }
+  const projectList = renderProjectList(projects);
+
+  async function render(node, ancestors, order) {
+    if (node.page) await generate(node, ancestors, order);
+    for (const child of node.children) {
+      await render(child, [...ancestors, node], order);
+    }
   }
 
-  const { pages, order } = await loadPages(nav);
-  const projectList = renderProjectList(pages, order);
-
-  for (const slug of order) {
-    const page = pages.get(slug);
-    const projectOrder = order.filter(
-      (item) => pages.get(item).project === page.project && pages.get(item).layout !== 'index',
-    );
-    const projectIndex = projectOrder.indexOf(slug);
-    const landing = pages.get(projectOrder[0]);
-    const projectBreadcrumb =
-      landing && landing.slug !== slug
-        ? '<span class="docs-breadcrumb__sep" aria-hidden="true"></span>' +
-        '<a class="docs-breadcrumb__link" href="' +
-        pageHref(landing.slug) +
-        '">' +
-        escapeHtml(page.projectTitle) +
-        '</a>'
-        : '';
-    const isIndex = page.layout === 'index';
+  async function generate(node, ancestors, order) {
+    const { slug, page } = node;
+    const isIndex = node === tree;
+    const index = order.indexOf(node);
     const { rendered, contentHtml } = isIndex
       ? { rendered: [], contentHtml: '' }
       : renderPage(page);
-    const canonical = SITE_URL + '/' + (slug === 'index' ? '' : pageHref(slug));
+    const canonical = SITE_URL + '/' + (isIndex ? '' : href('', node));
 
     const html = fillTemplate(isIndex ? indexTemplate : template, {
+      root: href(slug),
       title: escapeHtml(page.title),
       description: escapeHtml(page.description),
       lede: escapeHtml(page.lede),
-      group: escapeHtml(page.group),
       bodyClassAttr: isIndex ? ' class="blog-index"' : '',
       projectList,
-      projectBreadcrumb,
-      nav: renderNav(nav, pages, slug),
+      projectBreadcrumb: breadcrumb(ancestors, node),
+      nav: isIndex ? '' : renderNav(ancestors[0] || node, node),
       pageToc: renderPageToc(rendered),
-      pagination:
-        page.layout === 'index'
-          ? ''
-          : renderPagination(
-            pages.get(projectOrder[projectIndex - 1]),
-            pages.get(projectOrder[projectIndex + 1]),
-          ),
+      pagination: renderPagination(slug, order[index - 1], order[index + 1]),
       content: contentHtml,
       canonical,
     });
@@ -465,12 +390,13 @@ async function main() {
       throw new Error('模板占位符没有全部替换：' + slug);
     }
 
-    await fs.writeFile(path.join(OUTPUT_DIR, pageHref(slug)), html);
-    console.log('生成 docs/' + pageHref(slug) + '，' + rendered.length + ' 节');
+    files.push(...await writePage(output, node, html));
   }
-}
 
-main().catch((error) => {
-  console.error('构建失败：' + error.message);
-  process.exitCode = 1;
-});
+  await generate(tree, [], []);
+  for (const project of projects) {
+    const order = pagesIn(project);
+    await render(project, [], order);
+  }
+  return files;
+}

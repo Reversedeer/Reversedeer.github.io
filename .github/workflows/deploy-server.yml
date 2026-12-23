@@ -1,11 +1,8 @@
 name: Deploy Server
 
 on:
-  workflow_run:
-    workflows:
-      - Build Site
-    types:
-      - completed
+  push:
+    tags: ["v*"]
 
 concurrency:
   group: site-deploy
@@ -13,7 +10,6 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
 
 env:
   DEPLOY_PATH_MAIN: /www/sites/reversedeer.com/index
@@ -22,23 +18,43 @@ env:
 
 jobs:
   deploy-server:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
-    env:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
     steps:
-      - name: Download Site data
-        uses: actions/download-artifact@v4
-        with:
-          name: site
-          path: dist
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v5
+
+      - name: Export website snapshot for the tagged source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=$(git rev-parse HEAD)
+          # A main push and its release tag can arrive together.
+          for attempt in {1..30}; do
+            if git fetch --no-tags origin refs/heads/website:refs/remotes/origin/website; then
+              snapshot=$(git log -1 --format=%H --grep="^Source: $source$" refs/remotes/origin/website)
+              if [[ -n "$snapshot" ]]; then break; fi
+            fi
+            sleep 10
+          done
+          if [[ -z "${snapshot:-}" ]]; then
+            echo "::error::No website snapshot for $source. Publish this main commit before deploying."
+            exit 1
+          fi
+          site="$RUNNER_TEMP/site"
+          mkdir "$site"
+          git archive "$snapshot" | tar -x -C "$site"
+          for page in index.html about.html 404.html blog/index.html docs/index.html; do
+            test -s "$site/$page"
+          done
+          for dir in assets blog/assets docs/assets; do
+            test -s "$site/$dir/favicon.ico"
+          done
+          echo "Deploying $snapshot built from $source"
 
       - name: Setup SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
@@ -46,15 +62,19 @@ jobs:
           ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
 
       - name: Deploy to server
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
         run: |
           SSH_CMD="ssh -i $HOME/.ssh/deploy_key -p $DEPLOY_PORT -o StrictHostKeyChecking=yes"
           TARGET="$DEPLOY_USER@$DEPLOY_HOST"
 
-          rsync -rlzc --delete --itemize-changes --exclude '/blog/' --exclude '/docs/' \
-            -e "$SSH_CMD" dist/ "$TARGET:$DEPLOY_PATH_MAIN/"
+          rsync -rlzc --delete --itemize-changes --exclude '/.nojekyll' --exclude '/blog/' --exclude '/docs/' \
+            -e "$SSH_CMD" "$RUNNER_TEMP/site/" "$TARGET:$DEPLOY_PATH_MAIN/"
 
           rsync -rlzc --delete --itemize-changes \
-            -e "$SSH_CMD" dist/blog/ "$TARGET:$DEPLOY_PATH_BLOG/"
+            -e "$SSH_CMD" "$RUNNER_TEMP/site/blog/" "$TARGET:$DEPLOY_PATH_BLOG/"
 
           rsync -rlzc --delete --itemize-changes \
-            -e "$SSH_CMD" dist/docs/ "$TARGET:$DEPLOY_PATH_DOCS/"
+            -e "$SSH_CMD" "$RUNNER_TEMP/site/docs/" "$TARGET:$DEPLOY_PATH_DOCS/"

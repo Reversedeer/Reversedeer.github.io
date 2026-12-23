@@ -2,22 +2,26 @@ name: Build Site
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+  workflow_dispatch:
 
 concurrency:
-  group: site-deploy
+  group: publish-website
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
+  pages: write
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -34,26 +38,33 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Test content discovery
+        run: node --test scripts/content.test.js
+
       - name: Build site
         run: pnpm build
 
-      - name: Prepare deployment artifacts
+      - name: Preserve legacy article URLs
+        run: node scripts/legacy-redirects.js
+
+      - name: Publish static snapshot to website
         run: |
-          mkdir -p dist
-          cp ./*.html dist/
-          cp -r assets dist/assets
+          if [[ "$(git rev-parse refs/remotes/origin/main)" != "$GITHUB_SHA" ]]; then
+            echo "::error::A newer main commit exists. Refusing to publish stale output."
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          snapshot=$(bash scripts/website-snapshot.sh)
+          git push origin "$snapshot:refs/heads/website"
 
-          mkdir -p dist/blog
-          cp -r blog/. dist/blog/
-          rm -rf dist/blog/posts
-
-          mkdir -p dist/docs
-          cp -r docs/. dist/docs/
-          rm -rf dist/docs/pages
-
-      - name: Upload Site data
-        uses: actions/upload-artifact@v4
-        with:
-          name: site
-          path: dist
-          retention-days: 7
+      - name: Refresh branch-based GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.source.branch + .source.path')
+          if [[ "$source" == 'website/' ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+          else
+            echo "::warning::Set the GitHub Pages publishing source to website / (root)."
+          fi

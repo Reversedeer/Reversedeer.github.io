@@ -1,0 +1,7 @@
+{
+  "title": "课表与成绩",
+  "order": [
+    "timetable",
+    "scores"
+  ]
+}

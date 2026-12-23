@@ -1,0 +1,7 @@
+{
+  "title": "选课与退课",
+  "order": [
+    "course-selection",
+    "course-drop"
+  ]
+}

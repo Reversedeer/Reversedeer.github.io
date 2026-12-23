@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:blog": "node scripts/build-blog.js",
-    "build:docs": "node scripts/build-docs.js",
-    "build": "pnpm run build:blog && pnpm run build:docs",
+    "build:blog": "node scripts/build.js blog",
+    "build:docs": "node scripts/build.js docs",
+    "build": "node scripts/build.js",
     "dev": "serve . -l 8130"
   },
   "packageManager": "pnpm@12.16.1",

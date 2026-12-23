@@ -1,19 +1,11 @@
-/* ==========================================================================
-   build-blog.js · 把 blog/posts/*.md 生成静态文章页和博客列表
-   用法：npm run build:blog
-   ========================================================================== */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import matter from 'gray-matter';
 import { marked } from 'marked';
+import { ROOT, href, loadTree, pagesIn, writePage } from './content.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BLOG_DIR = path.join(ROOT, 'blog');
-const POSTS_DIR = path.join(BLOG_DIR, 'posts');
-const TEMPLATE_PATH = path.join(ROOT, 'scripts', 'blog-template.html');
-const INDEX_PATH = path.join(BLOG_DIR, 'index.html');
-const HOME_PATH = path.join(ROOT, 'index.html');
+const TEMPLATE_PATH = path.join(ROOT, 'templates', 'blog.html');
+const INDEX_PATH = path.join(ROOT, 'templates', 'blog-index.html');
+const HOME_PATH = path.join(ROOT, 'templates', 'home.html');
 const SITE_URL = 'https://blog.reversedeer.com';
 const START_MARK = '<!-- build:posts:start -->';
 const END_MARK = '<!-- build:posts:end -->';
@@ -136,29 +128,15 @@ function toDateString(value, file) {
 }
 
 async function loadPosts() {
-  const names = (await fs.readdir(POSTS_DIR)).filter((name) => name.endsWith('.md'));
+  const tree = await loadTree(path.join(ROOT, 'content', 'blog'));
   const posts = [];
-  const seen = new Set();
-
-  for (const name of names) {
-    const file = path.join(POSTS_DIR, name);
-    const raw = await fs.readFile(file, 'utf8');
-    const { data, content } = matter(raw);
-
+  for (const node of pagesIn(tree)) {
+    const { slug, page } = node;
+    if (!slug) throw new Error('博客文章需要独立目录');
+    const { data, content, file: name } = page;
     if (!data.title) throw new Error(name + '：缺少 title');
-    if (data.draft === true) {
-      console.log('跳过草稿：' + name);
-      continue;
-    }
-
-    const slug = String(data.slug || name.replace(/\.md$/, ''));
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
-      throw new Error(name + '：slug 只能用小写字母、数字和连字符');
-    }
-    if (seen.has(slug)) throw new Error(name + '：slug 重复 "' + slug + '"');
-    seen.add(slug);
-
     posts.push({
+      node,
       slug,
       date: toDateString(data.date, name),
       title: String(data.title),
@@ -183,11 +161,11 @@ function fillTemplate(template, values) {
   return html;
 }
 
-function postNavHtml(newer, older) {
+function postNavHtml(slug, newer, older) {
   const items = [];
   if (newer) {
     items.push(
-      '            <a class="post-nav__item post-nav__item--previous" href="' + newer.slug + '.html" rel="prev">\n' +
+      '            <a class="post-nav__item post-nav__item--previous" href="' + href(slug, newer.node) + '" rel="prev">\n' +
       '              <span class="post-nav__label mono">上一篇</span>\n' +
       '              <span class="post-nav__title"><span class="post-nav__arrow" aria-hidden="true">«</span><span class="post-nav__text">' + escapeHtml(newer.title) + '</span></span>\n' +
       '            </a>'
@@ -195,7 +173,7 @@ function postNavHtml(newer, older) {
   }
   if (older) {
     items.push(
-      '            <a class="post-nav__item post-nav__item--next" href="' + older.slug + '.html" rel="next">\n' +
+      '            <a class="post-nav__item post-nav__item--next" href="' + href(slug, older.node) + '" rel="next">\n' +
       '              <span class="post-nav__label mono">下一篇</span>\n' +
       '              <span class="post-nav__title"><span class="post-nav__text">' + escapeHtml(older.title) + '</span><span class="post-nav__arrow" aria-hidden="true">»</span></span>\n' +
       '            </a>'
@@ -221,7 +199,7 @@ function indexGroupsHtml(posts) {
         ? '\n                  <span class="blog-tag">' + escapeHtml(post.tag) + '</span>'
         : '';
       return '              <li class="post-row reveal" style="--i: ' + (index % 3) + '">\n' +
-        '                <a class="post-row__link" href="' + post.slug + '.html">\n' +
+        '                <a class="post-row__link" href="' + href('', post.node) + '">\n' +
         '                  <time class="post-row__date" datetime="' + post.date + '">' +
         post.date + '</time>\n' +
         '                  <span class="post-row__title">' + escapeHtml(post.title) + '</span>' +
@@ -243,7 +221,7 @@ function indexGroupsHtml(posts) {
 function latestRowsHtml(posts) {
   return posts.slice(0, 3).map((post, index) =>
     '            <li class="post-row reveal" style="--i: ' + index + '">\n' +
-    '              <a class="post-row__link" href="' + SITE_URL + '/' + post.slug + '.html">\n' +
+    '              <a class="post-row__link" href="' + SITE_URL + '/' + href('', post.node) + '">\n' +
     '                <time class="post-row__date" datetime="' + post.date + '">' +
     post.date + '</time>\n' +
     '                <span class="post-row__title">' + escapeHtml(post.title) + '</span>\n' +
@@ -252,7 +230,8 @@ function latestRowsHtml(posts) {
   ).join('\n');
 }
 
-async function main() {
+export async function buildBlog(output) {
+  const files = ['index.html'];
   const template = await fs.readFile(TEMPLATE_PATH, 'utf8');
   const posts = await loadPosts();
 
@@ -269,20 +248,21 @@ async function main() {
     const html = fillTemplate(template, {
       title: escapeHtml(post.title),
       description: escapeHtml(post.description),
-      canonical: SITE_URL + '/' + post.slug + '.html',
+      root: href(post.slug),
+      canonical: SITE_URL + '/' + href('', post.node),
       date: post.date,
       readingTime: String(post.reading),
       noteBlock,
       body,
-      postNav: postNavHtml(posts[index - 1] || null, posts[index + 1] || null)
+      postNav: postNavHtml(post.slug, posts[index - 1] || null, posts[index + 1] || null)
     });
 
     if (/\{\{[a-zA-Z]+\}\}/.test(html)) {
       throw new Error('模板占位符没有全部替换：' + post.slug);
     }
 
-    await fs.writeFile(path.join(BLOG_DIR, post.slug + '.html'), html);
-    console.log('生成文章：' + post.slug + '.html（阅读 ' + post.reading + ' 分钟）');
+    files.push(...await writePage(output, post.node, html));
+    console.log('生成文章：' + href('', post.node) + '（阅读 ' + post.reading + ' 分钟）');
   }
 
   let indexHtml = await fs.readFile(INDEX_PATH, 'utf8');
@@ -293,7 +273,7 @@ async function main() {
   }
   indexHtml = indexHtml.slice(0, start + START_MARK.length) +
     '\n' + indexGroupsHtml(posts) + '\n          ' + indexHtml.slice(end);
-  await fs.writeFile(INDEX_PATH, indexHtml);
+  await fs.writeFile(path.join(output, 'index.html'), indexHtml);
   console.log('已刷新 blog/index.html 列表，共 ' + posts.length + ' 篇');
 
   let homeHtml = await fs.readFile(HOME_PATH, 'utf8');
@@ -304,11 +284,7 @@ async function main() {
   }
   homeHtml = homeHtml.slice(0, homeStart + HOME_START_MARK.length) +
     '\n' + latestRowsHtml(posts) + '\n            ' + homeHtml.slice(homeEnd);
-  await fs.writeFile(HOME_PATH, homeHtml);
+  await fs.writeFile(path.join(output, '..', 'index.html'), homeHtml);
   console.log('已刷新首页最近在写，取最新 ' + Math.min(posts.length, 3) + ' 篇');
+  return files;
 }
-
-main().catch((error) => {
-  console.error('构建失败：' + error.message);
-  process.exitCode = 1;
-});

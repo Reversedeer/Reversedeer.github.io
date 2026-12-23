@@ -1,2 +1,9 @@
 DESIGN-CONTRACT.md
 node_modules/
+
+# Generated website files
+/index.html
+/blog/*
+!/blog/assets/
+/docs/*
+!/docs/assets/
