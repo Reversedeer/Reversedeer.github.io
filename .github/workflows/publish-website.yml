@@ -1,0 +1,58 @@
+name: Publish Website
+
+on:
+  workflow_run:
+    workflows:
+      - Build Site
+    branches:
+      - main
+    types:
+      - completed
+
+concurrency:
+  group: publish-website
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+  pages: write
+
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download static site
+        uses: actions/download-artifact@v4
+        with:
+          name: site
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/site
+
+      - name: Publish to website
+        working-directory: ${{ runner.temp }}/site
+        run: |
+          export GIT_DIR="$GITHUB_WORKSPACE/.git"
+          export GIT_WORK_TREE="$PWD"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/website.index"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git read-tree --empty
+          git add -f --all .
+          parents=()
+          if git show-ref --quiet --verify refs/remotes/origin/website; then
+            parents=(-p refs/remotes/origin/website)
+          fi
+          commit=$(git commit-tree "$(git write-tree)" "${parents[@]}" -m "🔖 publish website")
+          git push origin "$commit:refs/heads/website"
+
+      - name: Refresh GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

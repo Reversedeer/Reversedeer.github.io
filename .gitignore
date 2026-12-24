@@ -7,3 +7,4 @@ node_modules/
 !/blog/assets/
 /docs/*
 !/docs/assets/
+AGENTS.md

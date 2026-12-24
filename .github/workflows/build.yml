@@ -2,26 +2,25 @@ name: Build Site
 
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
+    branches:
+      - main
 
 concurrency:
-  group: publish-website
+  group: build-site
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  pages: write
+  contents: read
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          ref: main
+          persist-credentials: false
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -38,30 +37,23 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Test content discovery
+      - name: Run build tests
         run: node --test scripts/content.test.js
 
       - name: Build site
         run: pnpm build
 
-      - name: Publish static snapshot to website
-        run: |
-          if [[ "$(git rev-parse refs/remotes/origin/main)" != "$GITHUB_SHA" ]]; then
-            echo "::error::A newer main commit exists. Refusing to publish stale output."
-            exit 1
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          snapshot=$(bash scripts/website-snapshot.sh)
-          git push origin "$snapshot:refs/heads/website"
-
-      - name: Refresh branch-based GitHub Pages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.source.branch + .source.path')
-          if [[ "$source" == 'website/' ]]; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
-          else
-            echo "::warning::Set the GitHub Pages publishing source to website / (root)."
-          fi
+      - name: Upload static site
+        uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: |
+            index.html
+            about.html
+            404.html
+            assets/
+            blog/
+            docs/
+            !blog/.generated
+            !docs/.generated
+          retention-days: 1
